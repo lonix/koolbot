@@ -1464,10 +1464,8 @@ calculations:
 
 Track text-message activity the same way voice activity is tracked: a
 `messageCreate` listener writes per-user, per-channel counts (plus a thin,
-retention-trimmed log of message timestamps) into a dedicated collection.
-This is the **data-capture foundation only** — nothing is surfaced on
-Rewind or the Web UI yet (that lives in a follow-up). No slash command is
-introduced.
+bounded log of message timestamps) into a dedicated collection. Rewind uses
+the retained message detail for its text-activity breakdown.
 
 | Setting                                           | Default       | Description                                                                                                     |
 | ------------------------------------------------- | ------------- | --------------------------------------------------------------------------------------------------------------- |
@@ -1475,7 +1473,7 @@ introduced.
 | `messagetracking.excluded_channels`               | `""`          | Channel IDs to skip (comma-separated; mirrors `voicetracking.excluded_channels`)                                |
 | `messagetracking.cleanup.enabled`                 | `false`       | Master switch for the per-message detail cleanup job                                                            |
 | `messagetracking.cleanup.schedule`                | `"0 3 * * *"` | Cron schedule (default: daily at 03:00)                                                                         |
-| `messagetracking.cleanup.retention.detailed_days` | `400`         | Drop per-message detail older than N days (allows a full Rewind year + buffer). `0` keeps every message forever |
+| `messagetracking.cleanup.retention.detailed_days` | `400`         | Drop per-message detail older than N days; `0` disables age-based pruning                                       |
 
 **What's tracked:**
 
@@ -1486,6 +1484,11 @@ introduced.
 - A lightweight `{ sentAt, channelId }` entry is appended so per-day /
   per-week / per-year aggregates can be derived later without scanning
   Discord history.
+- Each member's detail is capped at the latest 100,000 recorded messages,
+  even when cleanup is disabled or retention is `0`. Older entries are
+  discarded on the next write, including for previously oversized arrays.
+  Rewind text activity and available years may therefore be incomplete,
+  even when the age-based retention window covers the whole year.
 
 **What cleanup prunes:**
 
@@ -1666,7 +1669,8 @@ that data skips its pruning step instead of running with a cutoff at
 "now". This holds for the voice-session and message-detail windows
 (`voicetracking.cleanup.retention.*`,
 `messagetracking.cleanup.retention.detailed_days`) as well as the audit,
-moderation and poll windows. Negative values are refused at save time,
+moderation and poll windows. Message detail is still subject to the
+100,000-entry write-time cap described above. Negative values are refused at save time,
 and a cleared field is refused rather than stored as `0`, because the
 opposite reading — a `0` window that cuts off at now — would delete the
 entire history on the next cleanup tick.

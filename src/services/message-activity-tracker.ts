@@ -5,6 +5,8 @@ import { MessageActivityTracking } from "../models/message-activity-tracking.js"
 import { ConfigService } from "./config-service.js";
 import { TrackingOptOutService } from "./tracking-opt-out-service.js";
 
+const MAX_RECENT_MESSAGES = 100_000;
+
 /**
  * Tracks text-message activity the same way `VoiceChannelTracker` tracks
  * voice activity: a `messageCreate` listener writes per-(user, guild,
@@ -158,7 +160,12 @@ export class MessageActivityTracker {
       {
         $set: { username, lastMessageAt: sentAt },
         $inc: { totalCount: 1, "channels.$.count": 1 },
-        $push: { recentMessages: { sentAt, channelId } },
+        $push: {
+          recentMessages: {
+            $each: [{ sentAt, channelId }],
+            $slice: -MAX_RECENT_MESSAGES,
+          },
+        },
       },
     );
 
@@ -186,7 +193,12 @@ export class MessageActivityTracker {
     // 2. Seed the channel counter only if it isn't already present.
     await MessageActivityTracking.updateOne(
       { userId, guildId, "channels.channelId": { $ne: channelId } },
-      { $push: { channels: { channelId, count: 0 } } },
+      {
+        $push: {
+          channels: { channelId, count: 0 },
+          recentMessages: { $each: [], $slice: -MAX_RECENT_MESSAGES },
+        },
+      },
     );
 
     // 3. Increment the now-guaranteed channel counter.
@@ -195,7 +207,12 @@ export class MessageActivityTracker {
       {
         $set: { username, lastMessageAt: sentAt },
         $inc: { totalCount: 1, "channels.$.count": 1 },
-        $push: { recentMessages: { sentAt, channelId } },
+        $push: {
+          recentMessages: {
+            $each: [{ sentAt, channelId }],
+            $slice: -MAX_RECENT_MESSAGES,
+          },
+        },
       },
     );
 

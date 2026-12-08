@@ -7,8 +7,8 @@ import mongoose, { Schema, Document } from "mongoose";
  * all-time per-channel totals (never pruned), while `recentMessages[]`
  * holds the thin per-message detail used to derive peak day / weekly /
  * yearly aggregates without scanning Discord history. The detail array is
- * trimmed by the cleanup pass (`MessageActivityCleanupService`); the
- * all-time totals are kept indefinitely.
+ * capped at 100,000 entries on write and optionally trimmed further by
+ * `MessageActivityCleanupService`; the all-time totals are kept indefinitely.
  */
 export interface IMessageActivityTracking extends Document {
   userId: string;
