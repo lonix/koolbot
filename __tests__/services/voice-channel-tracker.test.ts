@@ -2198,6 +2198,48 @@ describe("VoiceChannelTracker", () => {
         expect(tracker.getActiveSession("first")).toBeNull();
       });
 
+      it("records both sides of a graceful restart", async () => {
+        jest.useFakeTimers();
+        try {
+          jest.setSystemTime(new Date("2026-01-01T21:00:00Z"));
+          const { guild, channel, add } = voiceGuild();
+          const member = add("human");
+          (mockClient.users as any).fetch = jest
+            .fn()
+            .mockResolvedValue({ username: "human" });
+          const first = createTracker(mockClient);
+          first.mockConfigService.getBoolean.mockImplementation(
+            async (key: string) => key === "voicetracking.enabled",
+          );
+          await first.tracker.seedVoiceSessions(guild);
+          (VoiceChannelTracking.findOneAndUpdate as jest.Mock).mockClear();
+          jest.setSystemTime(new Date("2026-01-01T21:30:00Z"));
+          await first.tracker.flush();
+
+          (VoiceChannelTracker as unknown as { instance: unknown }).instance =
+            undefined;
+          jest.setSystemTime(new Date("2026-01-01T21:30:10Z"));
+          const second = createTracker(mockClient);
+          second.mockConfigService.getBoolean.mockImplementation(
+            async (key: string) => key === "voicetracking.enabled",
+          );
+          await second.tracker.seedVoiceSessions(guild);
+          jest.setSystemTime(new Date("2026-01-01T23:00:00Z"));
+          await second.tracker.handleVoiceStateUpdate(
+            { member, channel } as VoiceState,
+            { member, channel: null } as VoiceState,
+          );
+
+          const calls = (VoiceChannelTracking.findOneAndUpdate as jest.Mock).mock
+            .calls;
+          expect(calls.map(([, update]) => update.$inc.totalTime)).toEqual([
+            1800, 5390,
+          ]);
+        } finally {
+          jest.useRealTimers();
+        }
+      });
+
       it("waits for an in-flight departure without blocking other sessions", async () => {
         const { tracker, mockConfigService } = createTracker(mockClient);
         mockConfigService.getBoolean.mockImplementation(
