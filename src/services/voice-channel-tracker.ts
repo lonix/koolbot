@@ -101,8 +101,8 @@ interface ClaimedSessionState {
 function closeCompanionIntervals(
   since: Map<string, number>,
   seconds: Map<string, number>,
+  now: number,
 ): void {
-  const now = Date.now();
   for (const [companionId, start] of Array.from(since.entries())) {
     const elapsed = Math.max(0, Math.floor((now - start) / 1000));
     seconds.set(companionId, (seconds.get(companionId) ?? 0) + elapsed);
@@ -1034,7 +1034,7 @@ export class VoiceChannelTracker {
         // below fails and this session is handed back for a retry.
         const since = new Map(claimed.since ?? []);
         const seconds = new Map(claimed.seconds ?? []);
-        closeCompanionIntervals(since, seconds);
+        closeCompanionIntervals(since, seconds, endTime.getTime());
         sessionDoc.companions = Array.from(seconds.entries())
           .filter(([id]) => tracked(id))
           .map(([id, secs]) => ({

@@ -2230,11 +2230,42 @@ describe("VoiceChannelTracker", () => {
             { member, channel: null } as VoiceState,
           );
 
-          const calls = (VoiceChannelTracking.findOneAndUpdate as jest.Mock).mock
-            .calls;
+          const calls = (VoiceChannelTracking.findOneAndUpdate as jest.Mock)
+            .mock.calls;
           expect(calls.map(([, update]) => update.$inc.totalTime)).toEqual([
             1800, 5390,
           ]);
+        } finally {
+          jest.useRealTimers();
+        }
+      });
+
+      it("closes companion intervals at shutdown even when persistence is delayed", async () => {
+        jest.useFakeTimers();
+        try {
+          jest.setSystemTime(new Date("2026-01-01T21:00:00Z"));
+          const { tracker, mockConfigService } = createTracker(mockClient);
+          mockConfigService.getBoolean.mockResolvedValue(true);
+          const { guild, add } = voiceGuild();
+          add("first");
+          add("second");
+          await tracker.seedVoiceSessions(guild);
+          let release!: (user: { username: string }) => void;
+          const user = new Promise((resolve) => {
+            release = resolve;
+          });
+          (mockClient.users as any).fetch = jest.fn().mockReturnValue(user);
+          (VoiceChannelTracking.findOneAndUpdate as jest.Mock).mockClear();
+          jest.setSystemTime(new Date("2026-01-01T21:30:00Z"));
+          const flushing = tracker.flush();
+          while (!(mockClient.users as any).fetch.mock.calls.length)
+            await Promise.resolve();
+          jest.setSystemTime(new Date("2026-01-01T21:30:10Z"));
+          release({ username: "user" });
+          await flushing;
+          const saved = (VoiceChannelTracking.findOneAndUpdate as jest.Mock)
+            .mock.calls[0][1].$push.sessions;
+          expect(saved.companions[0].seconds).toBe(1800);
         } finally {
           jest.useRealTimers();
         }
