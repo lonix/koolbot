@@ -1632,7 +1632,7 @@ export const settingsMetadata: Record<keyof ConfigSchema, SettingMetadata> = {
   "messagetracking.cleanup.retention.detailed_days": {
     label: "Message-detail retention (days)",
     description:
-      "Days to keep per-message detail before cleanup prunes it. Set to 0 to disable age-based pruning. The latest 100,000 entries per member are kept at most, so Rewind may be incomplete even with a full year of retention. All-time totals are never pruned.",
+      "Days to keep per-message detail before cleanup prunes it. Set to 0 to keep detail without age-based pruning. The latest 100,000 entries per member are kept at most, so Rewind may be incomplete even with a full year of retention. All-time totals are never pruned.",
     category: "messagetracking",
     type: "number",
     min: RETENTION_MIN,
