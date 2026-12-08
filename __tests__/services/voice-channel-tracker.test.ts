@@ -1,6 +1,12 @@
 import { describe, it, expect, jest, beforeEach } from "@jest/globals";
 import { stubMongoGuard, stubTrackingOptOuts } from "../test-utils.js";
-import type { Client, VoiceState, GuildMember, VoiceChannel } from "discord.js";
+import type {
+  Client,
+  VoiceState,
+  GuildMember,
+  VoiceChannel,
+  Guild,
+} from "discord.js";
 
 // Do NOT override the global mongoose mock from setup.ts — rely on it for stable jest.fn() instances.
 // The global mock's model() returns a shared object so its methods can be reconfigured per-test.
@@ -2026,6 +2032,212 @@ describe("VoiceChannelTracker", () => {
     it("should expose an initialize method", () => {
       const { tracker } = createTracker(mockClient);
       expect(typeof tracker.initialize).toBe("function");
+    });
+
+    describe("restart recovery", () => {
+      function voiceGuild() {
+        mockClassify.mockResolvedValue(undefined);
+        const guild: any = {
+          id: "g1",
+          channels: { cache: new Map() },
+          voiceStates: { cache: new Map() },
+        };
+        const channel: any = {
+          id: "c1",
+          name: "Voice",
+          guild,
+          members: new Map(),
+        };
+        const excluded: any = {
+          id: "excluded",
+          name: "Excluded",
+          guild,
+          members: new Map(),
+        };
+        guild.channels.cache.set(channel.id, channel);
+        guild.channels.cache.set(excluded.id, excluded);
+        const add = (id: string, room = channel, bot = false) => {
+          const member = { id, displayName: id, user: { bot }, guild };
+          room.members.set(id, member);
+          guild.voiceStates.cache.set(id, {
+            member,
+            channel: room,
+            channelId: room.id,
+          });
+          return member;
+        };
+        return { guild: guild as Guild, channel, excluded, add };
+      }
+
+      it("seeds only eligible humans and records their later departure", async () => {
+        stubTrackingOptOuts([["opted-out", "g1"]]);
+        const { tracker, mockConfigService } = createTracker(mockClient);
+        mockConfigService.getBoolean.mockImplementation(
+          async (key: string) => key === "voicetracking.enabled",
+        );
+        mockConfigService.get.mockResolvedValue(["excluded"]);
+        (mockClient.users as any).fetch = jest
+          .fn()
+          .mockResolvedValue({ username: "human" });
+        const { guild, channel, excluded, add } = voiceGuild();
+        const human = add("human");
+        add("opted-out");
+        add("bot", channel, true);
+        add("excluded-user", excluded);
+
+        const before = Date.now();
+        await tracker.seedVoiceSessions(guild);
+        const after = Date.now();
+        expect(tracker.getActiveSession("human")).not.toBeNull();
+        expect(tracker.getActiveSession("opted-out")).toBeNull();
+        expect(tracker.getActiveSession("bot")).toBeNull();
+        expect(tracker.getActiveSession("excluded-user")).toBeNull();
+
+        (VoiceChannelTracking.findOneAndUpdate as jest.Mock).mockClear();
+        await tracker.handleVoiceStateUpdate(
+          { member: human, channel } as VoiceState,
+          { member: human, channel: null } as VoiceState,
+        );
+        expect(VoiceChannelTracking.findOneAndUpdate).toHaveBeenCalledWith(
+          { userId: "human" },
+          expect.objectContaining({
+            $push: { sessions: expect.objectContaining({ channelId: "c1" }) },
+          }),
+          expect.anything(),
+        );
+        const saved = (VoiceChannelTracking.findOneAndUpdate as jest.Mock).mock
+          .calls[0][1].$push.sessions;
+        expect(saved.startTime.getTime()).toBeGreaterThanOrEqual(before);
+        expect(saved.startTime.getTime()).toBeLessThanOrEqual(after);
+        expect(tracker.getActiveSession("human")).toBeNull();
+      });
+
+      it("does not seed when tracking is disabled or a member leaves while startup waits", async () => {
+        const { tracker, mockConfigService } = createTracker(mockClient);
+        const { guild, add } = voiceGuild();
+        add("human");
+        await tracker.seedVoiceSessions(guild);
+        expect(tracker.getActiveSession("human")).toBeNull();
+
+        let release!: (enabled: boolean) => void;
+        mockConfigService.getBoolean.mockReturnValueOnce(
+          new Promise((resolve) => {
+            release = resolve;
+          }),
+        );
+        const seeding = tracker.seedVoiceSessions(guild);
+        guild.voiceStates.cache.delete("human");
+        release(true);
+        await seeding;
+        expect(tracker.getActiveSession("human")).toBeNull();
+      });
+
+      it("does not replace a live join or admit an opt-out during startup", async () => {
+        const { tracker, mockConfigService } = createTracker(mockClient);
+        const { guild, channel, add } = voiceGuild();
+        const member = add("human");
+        add("opted-out");
+        let release!: (enabled: boolean) => void;
+        mockConfigService.getBoolean
+          .mockReturnValueOnce(
+            new Promise((resolve) => {
+              release = resolve;
+            }),
+          )
+          .mockResolvedValue(true);
+        const seeding = tracker.seedVoiceSessions(guild);
+        await tracker.handleVoiceStateUpdate(
+          { member, channel: null } as VoiceState,
+          { member, channel } as VoiceState,
+        );
+        const active = (tracker as any).activeSessions.get("human");
+        const optOuts = TrackingOptOutService.getInstance() as any;
+        optOuts.optedOut.add("g1:opted-out");
+        release(true);
+        await seeding;
+        expect((tracker as any).activeSessions.get("human")).toBe(active);
+        expect(tracker.getActiveSession("opted-out")).toBeNull();
+      });
+
+      it("flushes all open sessions once at shutdown and rejects later joins", async () => {
+        const { tracker, mockConfigService } = createTracker(mockClient);
+        mockConfigService.getBoolean.mockImplementation(
+          async (key: string) => key === "voicetracking.enabled",
+        );
+        (mockClient.users as any).fetch = jest
+          .fn()
+          .mockResolvedValue({ username: "user" });
+        const { guild, channel, add } = voiceGuild();
+        const first = add("first");
+        add("second");
+        await tracker.seedVoiceSessions(guild);
+        (VoiceChannelTracking.findOneAndUpdate as jest.Mock).mockClear();
+        const before = Date.now();
+
+        await tracker.flush();
+        await tracker.flush();
+
+        const calls = (VoiceChannelTracking.findOneAndUpdate as jest.Mock).mock
+          .calls;
+        expect(calls).toHaveLength(2);
+        for (const [, update] of calls) {
+          const session = update.$push.sessions;
+          expect(session.endTime.getTime()).toBeGreaterThanOrEqual(before);
+          expect(session.endTime.getTime()).toBeLessThanOrEqual(Date.now());
+          expect(update.$inc.totalTime).toBe(
+            Math.floor(
+              (session.endTime.getTime() - session.startTime.getTime()) / 1000,
+            ),
+          );
+        }
+        expect(tracker.getActiveSession("first")).toBeNull();
+        await tracker.handleVoiceStateUpdate(
+          { member: first, channel: null } as VoiceState,
+          { member: first, channel } as VoiceState,
+        );
+        expect(tracker.getActiveSession("first")).toBeNull();
+      });
+
+      it("waits for an in-flight departure without blocking other sessions", async () => {
+        const { tracker, mockConfigService } = createTracker(mockClient);
+        mockConfigService.getBoolean.mockImplementation(
+          async (key: string) => key === "voicetracking.enabled",
+        );
+        const { guild, channel, add } = voiceGuild();
+        const first = add("first");
+        add("second");
+        await tracker.seedVoiceSessions(guild);
+        let release!: (user: { username: string }) => void;
+        (mockClient.users as any).fetch = jest
+          .fn()
+          .mockReturnValueOnce(
+            new Promise((resolve) => {
+              release = resolve;
+            }),
+          )
+          .mockResolvedValue({ username: "second" });
+        (VoiceChannelTracking.findOneAndUpdate as jest.Mock).mockClear();
+        const leaving = tracker.handleVoiceStateUpdate(
+          { member: first, channel } as VoiceState,
+          { member: first, channel: null } as VoiceState,
+        );
+        while (!release) await Promise.resolve();
+        const flushing = tracker.flush();
+        for (let i = 0; i < 20; i++) await Promise.resolve();
+        expect(VoiceChannelTracking.findOneAndUpdate).toHaveBeenCalledWith(
+          { userId: "second" },
+          expect.anything(),
+          expect.anything(),
+        );
+        release({ username: "first" });
+        await Promise.all([leaving, flushing]);
+        const calls = (VoiceChannelTracking.findOneAndUpdate as jest.Mock).mock
+          .calls;
+        expect(calls.map(([query]) => query.userId).sort()).toEqual([
+          "first",
+          "second",
+        ]);
+      });
     });
   });
 });
