@@ -125,7 +125,8 @@ describe("MessageActivityTracker", () => {
         .mockResolvedValueOnce({ matchedCount: 1 }) // ensure channel entry
         .mockResolvedValueOnce({ matchedCount: 1 }); // increment
 
-      await tracker.handleMessageCreate(makeMessage());
+      const message = makeMessage();
+      await tracker.handleMessageCreate(message);
 
       expect(updateOne).toHaveBeenCalledTimes(4);
 
@@ -149,6 +150,10 @@ describe("MessageActivityTracker", () => {
         channelId: "chan1",
         count: 0,
       });
+      expect(chanUpdate.$push.recentMessages).toEqual({
+        $each: [],
+        $slice: -100_000,
+      });
 
       // (4) positional increment bumps the per-channel and total counters.
       const [incFilter, incUpdate] = updateOne.mock.calls[3];
@@ -158,7 +163,10 @@ describe("MessageActivityTracker", () => {
         "channels.channelId": "chan1",
       });
       expect(incUpdate.$inc).toEqual({ totalCount: 1, "channels.$.count": 1 });
-      expect(incUpdate.$push.recentMessages.channelId).toBe("chan1");
+      expect(incUpdate.$push.recentMessages).toEqual({
+        $each: [{ sentAt: message.createdAt, channelId: "chan1" }],
+        $slice: -100_000,
+      });
     });
 
     it("ignores a duplicate-key error when seeding the document", async () => {
@@ -183,7 +191,8 @@ describe("MessageActivityTracker", () => {
       // First update matches the existing (user, guild, channel) doc.
       updateOne.mockResolvedValueOnce({ matchedCount: 1 });
 
-      await tracker.handleMessageCreate(makeMessage());
+      const message = makeMessage();
+      await tracker.handleMessageCreate(message);
 
       expect(updateOne).toHaveBeenCalledTimes(1);
 
@@ -197,7 +206,10 @@ describe("MessageActivityTracker", () => {
         totalCount: 1,
         "channels.$.count": 1,
       });
-      expect(update.$push.recentMessages.channelId).toBe("chan1");
+      expect(update.$push.recentMessages).toEqual({
+        $each: [{ sentAt: message.createdAt, channelId: "chan1" }],
+        $slice: -100_000,
+      });
     });
   });
 
