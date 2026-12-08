@@ -48,7 +48,7 @@ jobs:
       pull-requests: read # list open PRs (head and base protection)
     steps:
       - name: Run cleanup
-        uses: cbrgm/cleanup-stale-branches-action@60ee3b9bd65eb5007081916ddf1ac11e2211f7b4 # v1.2.15
+        uses: cbrgm/cleanup-stale-branches-action@789fefe01830fb61b93a4257d392074c3964c6a7 # v1.2.16
         with:
           token: ${{ github.token }}
           repository: ${{ github.repository }}
