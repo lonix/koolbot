@@ -583,7 +583,8 @@ export class UserDataExportService {
     const maxItems = await this.getMaxItems();
     const ctx: ReadContext = { userId, guildId, maxItems };
 
-    yield "{\n" +
+    yield (
+      "{\n" +
       `  "schemaVersion": ${EXPORT_SCHEMA_VERSION},\n` +
       `  "generatedAt": ${JSON.stringify(new Date().toISOString())},\n` +
       `  "userId": ${JSON.stringify(userId)},\n` +
@@ -591,21 +592,26 @@ export class UserDataExportService {
       `  "maxItemsPerCollection": ${maxItems},\n` +
       `  "about": ${JSON.stringify(ABOUT)},\n` +
       `  "excluded": ${JSON.stringify(excludedSummary())},\n` +
-      '  "data": {';
+      '  "data": {'
+    );
 
     let first = true;
     for (const collection of EXPORTABLE_COLLECTIONS) {
       const { value, truncated } = await this.readCollection(collection, ctx);
       if (truncated) progress.truncated.push(collection);
       if (!isEmptyResult(value)) progress.collections.push(collection);
-      yield `${first ? "" : ","}\n    ${JSON.stringify(collection)}: ` +
-        JSON.stringify(value ?? null);
+      yield (
+        `${first ? "" : ","}\n    ${JSON.stringify(collection)}: ` +
+        JSON.stringify(value ?? null)
+      );
       first = false;
     }
 
-    yield "\n  },\n" +
+    yield (
+      "\n  },\n" +
       `  "truncated": ${JSON.stringify(progress.truncated)}\n` +
-      "}\n";
+      "}\n"
+    );
   }
 }
 
