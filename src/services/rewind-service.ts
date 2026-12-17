@@ -1388,7 +1388,7 @@ export class RewindService {
    * the view can hide the card without special-casing.
    *
    * `years` reflects every year present in the retained detail (bounded
-   * by `messagetracking.cleanup.retention.detailed_days`) so the year
+   * by the write-time cap and `messagetracking.cleanup.retention.detailed_days`) so the year
    * picker can offer them even when the requested year itself has no
    * text data.
    */
