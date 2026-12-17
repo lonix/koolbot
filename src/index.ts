@@ -467,9 +467,17 @@ async function gracefulShutdown(signal: string): Promise<void> {
   try {
     logger.info(`🔄 Received ${signal}, starting graceful shutdown...`);
 
+    await runWithTimeout(
+      async () => {
+        await voiceChannelTracker.flush();
+      },
+      5000,
+      "Voice tracking flush",
+    );
+
     // 0. Tell the startup log channel we are going (#1556). Best effort and
-    // bounded; it runs first because the post needs the database (settings)
-    // and the Discord client, both closed further down.
+    // bounded; the post needs the database (settings) and the Discord client,
+    // both closed further down.
     await postShutdownLog(discordLogger);
 
     // 1. Switch lobby to offline mode (priority 1) - 5 second timeout
@@ -786,6 +794,9 @@ async function initializeServices(): Promise<void> {
     // Initialize voice channel services
     await voiceChannelManager.initialize(guildId);
     await voiceChannelTracker.initialize();
+    const trackingGuild = client.guilds.cache.get(guildId);
+    if (trackingGuild)
+      await voiceChannelTracker.seedVoiceSessions(trackingGuild);
     await voiceChannelTruncation.initialize();
     await messageActivityTracker.initialize();
     await messageActivityCleanup.initialize();

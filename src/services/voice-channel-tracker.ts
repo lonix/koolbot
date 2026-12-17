@@ -4,6 +4,7 @@ import {
   VoiceChannel,
   Client,
   User,
+  Guild,
 } from "discord.js";
 import logger, { isDebugMode } from "../utils/logger.js";
 import { MongoConnectionGuard } from "../utils/mongo.js";
@@ -100,8 +101,8 @@ interface ClaimedSessionState {
 function closeCompanionIntervals(
   since: Map<string, number>,
   seconds: Map<string, number>,
+  now: number,
 ): void {
-  const now = Date.now();
   for (const [companionId, start] of Array.from(since.entries())) {
     const elapsed = Math.max(0, Math.floor((now - start) / 1000));
     seconds.set(companionId, (seconds.get(companionId) ?? 0) + elapsed);
@@ -215,6 +216,7 @@ export class VoiceChannelTracker {
   private client: Client;
   private mongo = new MongoConnectionGuard("voice channel tracker");
   private configService: ConfigService;
+  private stopping = false;
 
   private constructor(client: Client) {
     this.client = client;
@@ -430,6 +432,7 @@ export class VoiceChannelTracker {
     ticket: number = TrackingOptOutService.getInstance().admission(),
   ): Promise<void> {
     try {
+      if (this.stopping) return;
       const member = newState.member || oldState.member; // Try to get member from either state
       if (!member) {
         logger.info(`No member found in voice state update`);
@@ -458,7 +461,7 @@ export class VoiceChannelTracker {
         "voicetracking.enabled",
         false,
       );
-      if (!isEnabled) {
+      if (!isEnabled || this.stopping) {
         return; // Voice tracking is disabled
       }
 
@@ -734,6 +737,7 @@ export class VoiceChannelTracker {
     { id: channelId, name: channelName, isPublic }: ChannelSnapshot,
     generation: number,
     ticket: number,
+    startup?: { startTime: Date; stillPresent: () => boolean },
   ): Promise<void> {
     try {
       const debugModeEnabled = isDebugMode();
@@ -746,6 +750,14 @@ export class VoiceChannelTracker {
             `[DEBUG] Channel ${channelName} (${channelId}) is excluded from tracking`,
           );
         }
+        return;
+      }
+
+      if (
+        this.stopping ||
+        (startup &&
+          (this.activeSessions.has(member.id) || !startup.stillPresent()))
+      ) {
         return;
       }
 
@@ -779,7 +791,7 @@ export class VoiceChannelTracker {
       // Installed before the room-kind lookup below, so the session starts at
       // the join and a disconnect or switch during the lookup finds it (#1420).
       const session: VoiceSession = {
-        startTime: new Date(),
+        startTime: startup?.startTime ?? new Date(),
         channelId,
         channelName,
         publicAtStart: isPublic,
@@ -863,16 +875,19 @@ export class VoiceChannelTracker {
   private async endTrackingTracked(
     userId: string,
     ticket?: number,
+    endTime?: Date,
   ): Promise<void> {
     const pending = this.endingSessions.get(userId) ?? new Set();
     this.endingSessions.set(userId, pending);
 
-    const running: Promise<void> = this.endTracking(userId, ticket).finally(
-      () => {
-        pending.delete(running);
-        if (pending.size === 0) this.endingSessions.delete(userId);
-      },
-    );
+    const running: Promise<void> = this.endTracking(
+      userId,
+      ticket,
+      endTime,
+    ).finally(() => {
+      pending.delete(running);
+      if (pending.size === 0) this.endingSessions.delete(userId);
+    });
     pending.add(running);
     await running;
   }
@@ -884,7 +899,11 @@ export class VoiceChannelTracker {
    * event belonged to, so whatever is there now is a later session that a
    * stale event must not end.
    */
-  private async endTracking(userId: string, ticket?: number): Promise<void> {
+  private async endTracking(
+    userId: string,
+    ticket?: number,
+    stoppedAt?: Date,
+  ): Promise<void> {
     // Hoisted so the failure path can hand the claimed bookkeeping back:
     // `activeSessions` is deliberately left in place when the persist throws,
     // so the session is retried on the next disconnect, and it has to be
@@ -962,7 +981,7 @@ export class VoiceChannelTracker {
       this.companionSeconds.delete(userId);
       this.sessionFirsts.delete(userId);
 
-      const endTime = new Date();
+      const endTime = stoppedAt ?? new Date();
       const duration = Math.floor(
         (endTime.getTime() - session.startTime.getTime()) / 1000,
       );
@@ -1015,7 +1034,7 @@ export class VoiceChannelTracker {
         // below fails and this session is handed back for a retry.
         const since = new Map(claimed.since ?? []);
         const seconds = new Map(claimed.seconds ?? []);
-        closeCompanionIntervals(since, seconds);
+        closeCompanionIntervals(since, seconds, endTime.getTime());
         sessionDoc.companions = Array.from(seconds.entries())
           .filter(([id]) => tracked(id))
           .map(([id, secs]) => ({
@@ -1361,5 +1380,56 @@ export class VoiceChannelTracker {
       logger.error("Error initializing VoiceChannelTracker:", error);
       throw error;
     }
+  }
+
+  public async seedVoiceSessions(guild: Guild): Promise<void> {
+    const startTime = new Date();
+    const ticket = TrackingOptOutService.getInstance().admission();
+    const present = Array.from(guild.voiceStates.cache.values()).flatMap(
+      (state) => {
+        const member = state.member;
+        const channel = state.channel;
+        if (!member || member.user.bot || !channel) return [];
+        return [
+          {
+            member,
+            channel: {
+              id: channel.id,
+              name: channel.name,
+              isPublic: isPublicToEveryone(channel),
+            },
+            generation: this.purgeGeneration(member.id),
+          },
+        ];
+      },
+    );
+
+    if (!(await this.configService.getBoolean("voicetracking.enabled", false)))
+      return;
+
+    await Promise.all(
+      present.map(({ member, channel, generation }) =>
+        this.startTracking(member, channel, generation, ticket, {
+          startTime,
+          stillPresent: () =>
+            guild.voiceStates.cache.get(member.id)?.channelId === channel.id,
+        }),
+      ),
+    );
+  }
+
+  public async flush(): Promise<void> {
+    this.stopping = true;
+    const endTime = new Date();
+    const users = new Set([
+      ...this.activeSessions.keys(),
+      ...this.endingSessions.keys(),
+    ]);
+    await Promise.all(
+      Array.from(users, async (userId) => {
+        await Promise.all(this.endingSessions.get(userId) ?? []);
+        await this.endTrackingTracked(userId, undefined, endTime);
+      }),
+    );
   }
 }
